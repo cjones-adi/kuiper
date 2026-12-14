@@ -8,7 +8,7 @@ OpenBMC web UI.
 ## Architecture (Option K — kernel-side control)
 
 ```
-LM75 (I2C 0x48) ──temp──► Linux thermal zone (step_wise) ──cooling──► PWM fan (GPIO18)
+LM75 (I2C 0x49) ──temp──► Linux thermal zone (step_wise) ──cooling──► PWM fan (GPIO18)
         │                                                                   │
         └── phosphor-hwmon ──► D-Bus ──► bmcweb ──► Redfish / web UI ◄── phosphor-hwmon ──┘
                        (temperature/Ambient)                         (fan_tach/ChassisFan, RPM)
@@ -28,7 +28,7 @@ coexists with it):
 | Stage | Adds |
 |---|---|
 | `06.boot-partition/04.lm75-fan-overlay` | `lm75-fan.dtbo` (sensor + pwm-fan + thermal zone), `config.txt` lines, module autoload |
-| `07.extra-tweaks/10.lm75-fan` (this) | phosphor-hwmon instances for `lm75` + `pwmfan`, `bmc-assoc` drop-in → Chassis `lm75-demo` |
+| `07.extra-tweaks/10.lm75-fan` (this) | phosphor-hwmon instances for `lm75` + `pwmfan`; `bmc-assoc` drop-in → Chassis `lm75-demo`, **staged** in `/usr/share/lm75-fan/` and activated live with `bmc-demo add-lm75` (the GTC "zero-rebuild device add" step — see `../11.bmc-demo/README.md`) |
 
 The OpenBMC framework itself (bmcweb, phosphor-objmgr, the `bmc-assoc` binary +
 service, usermgr, D-Bus policy, login, webui-vue) comes from
@@ -36,7 +36,8 @@ service, usermgr, D-Bus policy, login, webui-vue) comes from
 
 ## Hardware
 
-- **LM75** on I2C1 at `0x48` (SDA=GPIO2/pin3, SCL=GPIO3/pin5).
+- **LM75** on I2C1 at **`0x49`** (A0 strapped high; SDA=GPIO2/pin3, SCL=GPIO3/pin5).
+  `0x48` is taken by the ADM1600 on the same bus — a 0x48 LM75 collides with it.
 - **4-pin PWM fan**: PWM in → **GPIO18** (pin 12); TACH → **GPIO23** (pin 16).
   - TACH is open-collector — **pull up to 3.3 V only** (never 5 V).
   - Fan power (5 V / 12 V) from its own rail, **common ground** with the Pi.
@@ -46,6 +47,9 @@ Change the part/address/pins in `../../06.boot-partition/04.lm75-fan-overlay/fil
 ## Validate after boot
 
 ```bash
+# Activate the chassis (the drop-in is staged, not active, on a fresh image):
+sudo bmc-demo add-lm75
+
 # Sensors in Redfish (temperature + fan RPM):
 curl -k https://<pi-ip>/redfish/v1/Chassis/lm75-demo/Sensors
 

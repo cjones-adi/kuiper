@@ -2,7 +2,7 @@
 /*
  * lm75-fan: "Hello World" thermal demo for OpenBMC-on-Kuiper (RPi4 / BCM2711)
  *
- *   LM75 (I2C 0x48)  --temp-->  Linux thermal zone  --cooling-->  PWM fan (GPIO18)
+ *   LM75 (I2C 0x49)  --temp-->  Linux thermal zone  --cooling-->  PWM fan (GPIO18)
  *
  * Option K: the KERNEL runs the control loop (thermal step_wise governor).
  * OpenBMC/phosphor-hwmon only OBSERVES temp + fan RPM over Redfish.
@@ -38,9 +38,9 @@
 			#size-cells = <0>;
 			status = "okay";
 
-			lm75: temperature-sensor@48 {
+			lm75: temperature-sensor@49 {
 				compatible = "national,lm75";   /* match your part, e.g. ti,tmp75 / nxp,lm75a */
-				reg = <0x48>;
+				reg = <0x49>;		/* 0x49: 0x48 is the ADM1600 on the same bus */
 				status = "okay";
 				/*
 				 * The hwmon core auto-registers temp1 as thermal

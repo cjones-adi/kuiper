@@ -1,0 +1,27 @@
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<!--
+  DEMO ONLY - the "before" state for GTC demo point 2 (bmc-demo dbus-break).
+
+  This is the obvious-looking fix that does NOT work: open method calls only
+  toward destinations named xyz.openbmc_project.*. phosphor-hwmon can still own
+  its names and GetManagedObjects (addressed by well-known name) still works,
+  but phosphor-objmgr's discovery walk calls Introspect on each peer's unique
+  name (:1.x), which this rule does not match. The mapper indexes nothing and
+  /redfish/v1/Chassis/adm1600/Sensors comes back empty.
+
+  The working policy (the "after") is stage 09's openbmc-adm1600-dbus.conf,
+  restored by: bmc-demo dbus-fix
+-->
+<busconfig>
+  <policy user="root">
+    <allow own_prefix="xyz.openbmc_project"/>
+    <allow send_destination_prefix="xyz.openbmc_project"/>
+    <allow receive_sender="xyz.openbmc_project.ObjectMapper"/>
+  </policy>
+  <policy context="default">
+    <allow send_destination_prefix="xyz.openbmc_project"/>
+    <allow receive_sender="xyz.openbmc_project.ObjectMapper"/>
+    <allow receive_sender="xyz.openbmc_project.User.Manager"/>
+  </policy>
+</busconfig>

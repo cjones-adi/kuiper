@@ -5,7 +5,7 @@
 # (Option K: the control loop runs in the KERNEL thermal framework.)
 #
 # Adds, on top of the kernel installed by 06.03.adm1600-kernel:
-#   - an LM75 temp sensor on I2C1 (0x48)
+#   - an LM75 temp sensor on I2C1 (0x49 -- A0 strapped high; 0x48 is the ADM1600)
 #   - a 4-pin PWM fan on GPIO18 (PWM0) with tach on GPIO23
 #   - a Linux thermal zone that drives the fan from the LM75 (step_wise governor)
 #

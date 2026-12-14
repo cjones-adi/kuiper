@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+"""bmc-demo -- live-demo helper for OpenBMC on ADI Kuiper (ADM1600 pilot).
+
+Drives the four GTC demo points ("Driver to Redfish in Minutes") on the Pi:
+
+  preflight            check bus, hwmon, services and Redfish before going live
+  sensors [CHASSIS]    one-shot table of every Redfish sensor (or one chassis)
+  watch [CHASSIS]      refresh that table every second (Ctrl-C to stop)
+  dbus-break           demo point 2, "before": install the per-destination D-Bus
+                       policy (the obvious-but-wrong fix) and re-index -> Sensors []
+  dbus-fix             demo point 2, "after": restore the blanket method_call
+                       policy and re-index -> sensors reappear
+  dbus-status          show which policy is live
+  add-lm75             demo point 3: drop the LM75 bmc-assoc .conf in live,
+                       restart bmc-assoc -> Chassis lm75-demo appears, no rebuild
+  remove-lm75          undo add-lm75 (reset for the next run)
+  accuracy V I [P]     demo point 4: average N Redfish readings of the ADM1600 and
+                       compare with reference-meter values (V in volts, I in amps,
+                       P in watts; P defaults to V*I)
+  diag-adm1600         why do Vin/Iin/Pin read 0? dumps lock/loop/duty + raw sysfs
+  reset                known-good state: dbus-fix + remove-lm75
+
+Python 3 stdlib only. bmcweb on this image is built with
+-Dinsecure-disable-auth=enabled, so Redfish is read without credentials.
+"""
+
+import glob
+import json
+import os
+import shutil
+import ssl
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+REDFISH = os.environ.get("BMC_DEMO_URL", "https://localhost")
+SHARE = "/usr/share/bmc-demo"
+POLICY_LIVE = "/usr/share/dbus-1/system.d/openbmc-adm1600.conf"
+POLICY_GOOD = f"{SHARE}/openbmc-adm1600-dbus.conf.good"
+POLICY_BROKEN = f"{SHARE}/openbmc-adm1600-dbus.conf.broken"
+LM75_STAGED = "/usr/share/lm75-fan/bmc-assoc-lm75-demo.conf"
+LM75_LIVE = "/etc/bmc-assoc/lm75-demo.conf"
+MAPPER = "xyz.openbmc_project.ObjectMapper.service"
+ASSOC = "bmc-assoc.service"
+
+# Accuracy figures claimed in the GTC demo paper (percent).
+PAPER_LIMITS = {"Voltage": 0.17, "Current": 0.60, "Power": 0.88}
+
+_CTX = ssl.create_default_context()
+_CTX.check_hostname = False
+_CTX.verify_mode = ssl.CERT_NONE
+
+
+# --------------------------------------------------------------------------
+# helpers
+# --------------------------------------------------------------------------
+def die(msg, code=1):
+    print(f"bmc-demo: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def need_root():
+    if os.geteuid() != 0:
+        die("this command changes system state; run it with sudo")
+
+
+def sh(*cmd, check=True):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        die(f"'{' '.join(cmd)}' failed: {r.stderr.strip() or r.stdout.strip()}")
+    return r
+
+
+def get(path, timeout=5):
+    url = path if path.startswith("http") else REDFISH + path
+    with urllib.request.urlopen(url, context=_CTX, timeout=timeout) as r:
+        return json.load(r)
+
+
+def chassis_ids():
+    return [m["@odata.id"].rsplit("/", 1)[-1]
+            for m in get("/redfish/v1/Chassis").get("Members", [])]
+
+
+def chassis_sensors(cid):
+    """Return a list of sensor dicts for one chassis ([] if none)."""
+    try:
+        coll = get(f"/redfish/v1/Chassis/{cid}/Sensors")
+    except urllib.error.HTTPError:
+        return []
+    out = []
+    for m in coll.get("Members", []):
+        try:
+            out.append(get(m["@odata.id"]))
+        except urllib.error.URLError:
+            pass
+    return out
+
+
+def print_table(only=None):
+    try:
+        ids = chassis_ids()
+    except (urllib.error.URLError, OSError) as e:
+        print(f"Redfish unreachable at {REDFISH}: {e}")
+        return
+    if only:
+        ids = [c for c in ids if c == only] or [only]
+    for cid in ids:
+        sensors = chassis_sensors(cid)
+        print(f"Chassis {cid}: {len(sensors)} sensor(s)")
+        for s in sensors:
+            rd = s.get("Reading")
+            rd = "null" if rd is None else f"{rd:.4f}"
+            print(f"  {s.get('Id', '?'):32} {rd:>12} {s.get('ReadingUnits', '')}")
+    print()
+
+
+def wait_for(pred, timeout=20, step=1):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            if pred():
+                return True
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(step)
+    return False
+
+
+def reindex():
+    """Reload the bus policy and make the mapper walk the bus again.
+
+    Restarting the mapper is required: a policy change does not un-index what
+    a running mapper already discovered. bmc-assoc Requires= the mapper, so
+    systemd restarts it too; restart it explicitly anyway so its associations
+    are republished against the fresh mapper.
+    """
+    sh("systemctl", "reload", "dbus")
+    sh("systemctl", "restart", MAPPER)
+    sh("systemctl", "restart", ASSOC)
+
+
+def hwmon_dir(name):
+    for d in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            if open(f"{d}/name").read().strip() == name:
+                return d
+        except OSError:
+            pass
+    return None
+
+
+def read_attr(d, attr):
+    for p in (f"{d}/{attr}", f"{d}/device/{attr}"):
+        try:
+            return open(p).read().strip()
+        except OSError:
+            continue
+    return None
+
+
+def u32_to_float(raw):
+    try:
+        return struct.unpack("<f", struct.pack("<I", int(raw, 0) & 0xFFFFFFFF))[0]
+    except (ValueError, TypeError):
+        return None
+
+
+def policy_state():
+    try:
+        live = open(POLICY_LIVE).read()
+    except OSError:
+        return "MISSING"
+    for label, path in (("FIXED (blanket method_call)", POLICY_GOOD),
+                        ("BROKEN (per-destination only)", POLICY_BROKEN)):
+        try:
+            if open(path).read() == live:
+                return label
+        except OSError:
+            pass
+    return "CUSTOM (matches neither staged copy)"
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+def cmd_preflight(_):
+    ok = True
+
+    def check(label, good, detail=""):
+        nonlocal ok
+        ok &= bool(good)
+        print(f"  [{'OK ' if good else 'FAIL'}] {label}{(' - ' + detail) if detail else ''}")
+
+    print("Bus / devices")
+    r = sh("i2cdetect", "-y", "1", check=False)
+    grid = r.stdout if r.returncode == 0 else ""
+    # i2cdetect prints the address as "48" or "UU" (claimed by a driver) in row 40.
+    row40 = next((l for l in grid.splitlines() if l.startswith("40:")), "")
+    cells = row40[4:].split() if row40 else []
+    c48 = cells[8] if len(cells) > 8 else "--"
+    c49 = cells[9] if len(cells) > 9 else "--"
+    check("ADM1600 on i2c-1 @0x48", c48 in ("UU", "48"), f"i2cdetect shows '{c48}'")
+    print(f"  [info] LM75 on i2c-1 @0x49: i2cdetect shows '{c49}' (needed only for demo point 3)")
+    for name in ("adm1600", "lm75", "pwmfan"):
+        d = hwmon_dir(name)
+        if name == "adm1600":
+            check(f"hwmon '{name}' bound", d, d or "driver not bound / overlay not loaded")
+        else:
+            print(f"  [info] hwmon '{name}': {d or 'absent'}")
+
+    print("Services")
+    for u in (MAPPER, ASSOC, "bmcweb.socket", "obmc-hwmon-adm1600.service",
+              "xyz.openbmc_project.User.Manager.service"):
+        st = sh("systemctl", "is-active", u, check=False).stdout.strip()
+        check(u, st == "active", st)
+    hw = sh("systemctl", "list-units", "--no-legend", "--state=active",
+            "xyz.openbmc_project.Hwmon@*", check=False).stdout.strip().splitlines()
+    check("phosphor-hwmon instances running", hw, f"{len(hw)} active")
+
+    print("D-Bus policy")
+    st = policy_state()
+    check("policy", st.startswith("FIXED"), st)
+
+    print("Redfish")
+    try:
+        sensors = chassis_sensors("adm1600")
+        check("Chassis adm1600 lists 3 sensors", len(sensors) == 3, f"{len(sensors)} found")
+        zeros = [s["Id"] for s in sensors if not s.get("Reading")]
+        check("ADM1600 readings non-zero", sensors and not zeros,
+              ("zero: " + ", ".join(zeros) + "  -> run: bmc-demo diag-adm1600") if zeros else "")
+        lm = os.path.exists(LM75_LIVE)
+        print(f"  [info] LM75 drop-in {'ACTIVE (run remove-lm75 to reset demo point 3)' if lm else 'staged, not active (ready for demo point 3)'}")
+    except (urllib.error.URLError, OSError) as e:
+        check("bmcweb reachable", False, str(e))
+
+    print("\nREADY" if ok else "\nNOT READY - fix the FAIL lines above")
+    return 0 if ok else 1
+
+
+def cmd_sensors(args):
+    print_table(args[0] if args else None)
+
+
+def cmd_watch(args):
+    only = args[0] if args else None
+    try:
+        while True:
+            os.system("clear")
+            print(time.strftime("%H:%M:%S"), REDFISH, "(Ctrl-C to stop)\n")
+            print_table(only)
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print()
+
+
+def _swap_policy(src, label, want_sensors):
+    need_root()
+    if not os.path.exists(src):
+        die(f"{src} missing (stage 11.bmc-demo not in this image?)")
+    shutil.copyfile(src, POLICY_LIVE)
+    print(f"Installed {label} D-Bus policy -> {POLICY_LIVE}")
+    print("Reloading dbus, restarting ObjectMapper + bmc-assoc (re-walks the bus)...")
+    reindex()
+    if want_sensors:
+        ok = wait_for(lambda: len(chassis_sensors("adm1600")) == 3)
+    else:
+        time.sleep(5)  # let the mapper finish its (failing) walk
+        ok = True
+    print_table("adm1600")
+    if want_sensors and not ok:
+        print("Sensors did not come back within 20 s - check: bmc-demo preflight")
+
+
+def cmd_dbus_break(_):
+    _swap_policy(POLICY_BROKEN, "BROKEN (per-destination)", want_sensors=False)
+    print("Expected: Chassis adm1600 lists 0 sensors. The mapper's Introspect walk\n"
+          "addresses peers by unique name (:1.x), which the per-destination rule\n"
+          "does not match. Restore with: sudo bmc-demo dbus-fix")
+
+
+def cmd_dbus_fix(_):
+    _swap_policy(POLICY_GOOD, "FIXED (blanket method_call)", want_sensors=True)
+
+
+def cmd_dbus_status(_):
+    print(policy_state())
+
+
+def cmd_add_lm75(_):
+    need_root()
+    if not os.path.exists(LM75_STAGED):
+        die(f"{LM75_STAGED} missing (stage 10.lm75-fan not in this image?)")
+    if not hwmon_dir("lm75"):
+        print("WARNING: no 'lm75' hwmon device - is the LM75 wired at 0x49? "
+              "The chassis will appear but its sensors will be missing.")
+    print(f"$ cp {LM75_STAGED} {LM75_LIVE}")
+    os.makedirs(os.path.dirname(LM75_LIVE), exist_ok=True)
+    shutil.copyfile(LM75_STAGED, LM75_LIVE)
+    print("$ systemctl restart bmc-assoc")
+    t0 = time.time()
+    sh("systemctl", "restart", ASSOC)
+    ok = wait_for(lambda: len(chassis_sensors("lm75-demo")) > 0)
+    dt = time.time() - t0
+    print_table("lm75-demo")
+    print(f"Chassis lm75-demo {'appeared' if ok else 'did NOT appear'} after {dt:.1f} s - "
+          "no recompile, no image rebuild.")
+
+
+def cmd_remove_lm75(_):
+    need_root()
+    if os.path.exists(LM75_LIVE):
+        os.remove(LM75_LIVE)
+        sh("systemctl", "restart", ASSOC)
+        print("LM75 drop-in removed; bmc-assoc restarted.")
+    else:
+        print("LM75 drop-in was not active.")
+
+
+def cmd_accuracy(args):
+    nums, samples = [], 10
+    it = iter(args)
+    for a in it:
+        if a in ("-n", "--samples"):
+            samples = int(next(it))
+        else:
+            nums.append(float(a))
+    if len(nums) not in (2, 3):
+        die("usage: bmc-demo accuracy VREF IREF [PREF] [-n SAMPLES]   (V, A, W)")
+    ref = {"Voltage": nums[0], "Current": nums[1],
+           "Power": nums[2] if len(nums) == 3 else nums[0] * nums[1]}
+
+    sensors = chassis_sensors("adm1600")
+    by_type = {}
+    for s in sensors:
+        t = s.get("ReadingType")
+        if t in ref:
+            by_type[t] = s["@odata.id"]
+    missing = [t for t in ref if t not in by_type]
+    if missing:
+        die(f"Redfish Chassis adm1600 lacks {', '.join(missing)} sensor(s); run preflight")
+
+    print(f"Sampling {samples}x at 1 s from Redfish ...")
+    acc = {t: [] for t in ref}
+    for _ in range(samples):
+        for t, url in by_type.items():
+            v = get(url).get("Reading")
+            if v is not None:
+                acc[t].append(float(v))
+        time.sleep(1)
+
+    print(f"\n  {'Quantity':8} {'Redfish mean':>13} {'Reference':>11} {'Error':>9}  {'Paper':>6}")
+    worst_ok = True
+    for t, unit in (("Voltage", "V"), ("Current", "A"), ("Power", "W")):
+        vals = acc[t]
+        if not vals:
+            print(f"  {t:8} {'no data':>13}")
+            worst_ok = False
+            continue
+        mean = sum(vals) / len(vals)
+        err = (mean - ref[t]) / ref[t] * 100 if ref[t] else float("nan")
+        lim = PAPER_LIMITS[t]
+        mark = "ok" if abs(err) <= lim else "OVER"
+        worst_ok &= abs(err) <= lim
+        print(f"  {t:8} {mean:>11.4f} {unit} {ref[t]:>9.4f} {unit} {err:>+8.3f}%  "
+              f"+/-{lim:.2f}% {mark}")
+    print("\nWithin the paper's limits." if worst_ok else
+          "\nAt least one quantity is outside the paper's limits.")
+
+
+def cmd_diag_adm1600(_):
+    d = hwmon_dir("adm1600")
+    if not d:
+        print("No 'adm1600' hwmon device. Check: i2cdetect -y 1 (0x48), dmesg | grep -i adm1600,\n"
+              "and that dtoverlay=adm1600 sits under an [all] section in config.txt.")
+        return 1
+    print(f"hwmon: {d}\n")
+    print("Standard channels (what phosphor-hwmon -> Redfish reads):")
+    for a, scale, unit in (("in1_input", 1e3, "V"), ("curr1_input", 1e3, "A"),
+                           ("power1_input", 1e6, "W")):
+        v = read_attr(d, a)
+        print(f"  {a:14} {v!s:>10}  ->  {int(v) / scale:.4f} {unit}" if v and v.lstrip('-').isdigit()
+              else f"  {a:14} {v!s:>10}")
+    print("\nControl state (raw sysfs):")
+    for a in ("lock_state", "loop_enable", "trigger_open_loop"):
+        print(f"  {a:18} {read_attr(d, a)}")
+    dc = read_attr(d, "duty_cycle")
+    f = u32_to_float(dc) if dc else None
+    print(f"  {'duty_cycle':18} {dc}" + (f"  (IEEE-754 -> {f:.4f})" if f is not None else ""))
+    print("\nReading 0 with the stack healthy is a device/bench condition, not a\n"
+          "software one. Check: is input power applied and is current flowing\n"
+          "through the sense path (a real load)? Is the device locked, or the\n"
+          "loop disabled, for this FW? (FW >= 0.3.0 required by the driver.)")
+
+
+def cmd_reset(_):
+    need_root()
+    if not policy_state().startswith("FIXED"):
+        cmd_dbus_fix([])
+    cmd_remove_lm75([])
+    print("Reset to known-good state.")
+
+
+COMMANDS = {
+    "preflight": cmd_preflight, "sensors": cmd_sensors, "watch": cmd_watch,
+    "dbus-break": cmd_dbus_break, "dbus-fix": cmd_dbus_fix,
+    "dbus-status": cmd_dbus_status, "add-lm75": cmd_add_lm75,
+    "remove-lm75": cmd_remove_lm75, "accuracy": cmd_accuracy,
+    "diag-adm1600": cmd_diag_adm1600, "reset": cmd_reset,
+}
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    fn = COMMANDS.get(sys.argv[1])
+    if not fn:
+        die(f"unknown command '{sys.argv[1]}' (try: bmc-demo help)")
+    return fn(sys.argv[2:]) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

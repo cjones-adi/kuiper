@@ -215,7 +215,7 @@ def cmd_preflight(_):
 
     print("Services")
     for u in (MAPPER, ASSOC, "bmcweb.socket", "obmc-hwmon-adm1600.service",
-              "xyz.openbmc_project.User.Manager.service"):
+              "adm1600-usermgr.service"):  # owns xyz.openbmc_project.User.Manager
         st = sh("systemctl", "is-active", u, check=False).stdout.strip()
         check(u, st == "active", st)
     hw = sh("systemctl", "list-units", "--no-legend", "--state=active",
@@ -233,8 +233,13 @@ def cmd_preflight(_):
         zeros = [s["Id"] for s in sensors if not s.get("Reading")]
         check("ADM1600 readings non-zero", sensors and not zeros,
               ("zero: " + ", ".join(zeros) + "  -> run: bmc-demo diag-adm1600") if zeros else "")
-        lm = os.path.exists(LM75_LIVE)
-        print(f"  [info] LM75 drop-in {'ACTIVE (run remove-lm75 to reset demo point 3)' if lm else 'staged, not active (ready for demo point 3)'}")
+        if os.path.exists(LM75_LIVE):
+            lm = "ACTIVE (run remove-lm75 to reset demo point 3)"
+        elif os.path.exists(LM75_STAGED):
+            lm = "staged, not active (ready for demo point 3)"
+        else:
+            lm = f"NOT INSTALLED ({LM75_STAGED} missing; image lacks stage 10.lm75-fan)"
+        print(f"  [info] LM75 drop-in {lm}")
     except (urllib.error.URLError, OSError) as e:
         check("bmcweb reachable", False, str(e))
 

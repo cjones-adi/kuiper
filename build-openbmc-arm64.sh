@@ -40,9 +40,13 @@ LOGGING_REV="feeb108287a095108283f3978dfa608502d55494"      # phosphor-logging
 OBJMGR_REV="4a46c7116ce701191e7ed4f7903c4467b448e4c0"       # phosphor-objmgr
 HWMON_REV="dd7b388e4bee2e76f2a3aa9a3bc4ba27add0b090"        # phosphor-hwmon
 BMCWEB_REV="b84653e71c342f965da5a631b8d2a4766a1606a7"
+# Alternative sensor stack (BMC_SENSOR_STACK=em): entity-manager + dbus-sensors
+EM_REV="e3043b2accc7386e191c9f886b120fe6409bba28"           # entity-manager (2025-06-27; last before std::flat_map, which needs GCC 15 — Trixie has 14)
+DSENSORS_REV="76e0dd56c340cf11344e038979f88f59b71bff46"     # dbus-sensors
+VALIJSON_REV="8b320f25676030ba13fb90c1bf06133df2628086"     # valijson v1.0.5 (meta-oe), header-only
 
 # Which components to build (space-separated); default = all, in order.
-COMPONENTS="${COMPONENTS:-apt function2 stdexec stdplus sdeventplus gpioplus sdbusplus pdi logging objmgr hwmon bmcweb assoc usermgr}"
+COMPONENTS="${COMPONENTS:-apt function2 stdexec stdplus sdeventplus gpioplus sdbusplus pdi logging objmgr hwmon bmcweb assoc usermgr valijson em dsensors}"
 
 # Generic config-driven association shim source (compiled by the 'assoc'
 # component). Device-agnostic: reads /etc/bmc-assoc/*.conf at runtime, so a new
@@ -99,7 +103,8 @@ if want apt; then
 		libsystemd-dev systemd systemd-dev libssl-dev libpam0g-dev zlib1g-dev \
 		libnghttp2-dev libtinyxml2-dev nlohmann-json3-dev libdbus-1-dev \
 		libboost-all-dev libfmt-dev liburing-dev libcli11-dev \
-		libgtest-dev libgmock-dev libcereal-dev zstd
+		libgtest-dev libgmock-dev libcereal-dev zstd \
+		libxml2-dev libgpiod-dev libi2c-dev
 	# inflection sometimes missing from apt on Trixie; ensure via pip
 	python3 -c 'import inflection' 2>/dev/null || \
 		pip3 install --break-system-packages inflection
@@ -175,6 +180,53 @@ if want bmcweb; then
 fi
 
 # ---------------------------------------------------------------------------
+# 5a. Alternative sensor stack: entity-manager + dbus-sensors
+#     (selected at runtime by bmc-sensor-stack; phosphor-hwmon + bmc-assoc is
+#      the other option). Only the sensor daemons the bench needs are built.
+# ---------------------------------------------------------------------------
+DSENSORS_PATCHES="${DSENSORS_PATCHES:-/work/stages/07.extra-tweaks/09.openbmc-stack/patches/dbus-sensors}"
+
+if want valijson; then
+	log "valijson (header-only) — build-time only, for entity-manager"
+	clone_pin "$GH/tristanpenman/valijson" "$VALIJSON_REV" valijson
+	cp -a "$SRCDIR/valijson/include/." "$PREFIX/include/"
+fi
+
+if want em; then
+	log "entity-manager (JSON hardware description -> inventory + Configuration)"
+	clone_pin "$GH/openbmc/entity-manager" "$EM_REV" entity-manager
+	# No FRU EEPROM / GPIO presence on the bench; schema validation needs
+	# python jsonschema at build time and isn't needed to run.
+	meson_install entity-manager -Dtests=disabled -Dfru-device=false \
+		-Dgpio-presence=false -Ddevicetree-vpd=false -Dvalidate-json=false
+	# Ship no upstream board configs: the image installs only its own
+	# (stage 09 files/entity-manager/*.json), so probing stays deterministic.
+	rm -rf "$STAGE/usr/share/entity-manager/configurations"
+fi
+
+if want dsensors; then
+	log "dbus-sensors (psusensor + hwmontempsensor)"
+	clone_pin "$GH/openbmc/dbus-sensors" "$DSENSORS_REV" dbus-sensors
+	# Local patches (e.g. ADM1600 in psusensor's device list) until upstream.
+	# Reset first so a re-run re-applies cleanly.
+	git -C "$SRCDIR/dbus-sensors" reset -q --hard "$DSENSORS_REV"
+	for p in "$DSENSORS_PATCHES"/*.patch; do
+		[ -e "$p" ] || continue
+		log "  apply $(basename "$p")"
+		git -C "$SRCDIR/dbus-sensors" apply "$p"
+	done
+	off=""
+	for o in adc intel-cpu exit-air fan intrusion ipmb mctp mcu nvme \
+		nvidia-gpu external leakdetector smbpbi cable-monitor; do
+		off="$off -D$o=disabled"
+	done
+	# shellcheck disable=SC2086
+	CFLAGS="${CFLAGS:-} -Wno-error" CXXFLAGS="${CXXFLAGS:-} -Wno-error" \
+		meson_install dbus-sensors -Dtests=disabled -Dpsu=enabled \
+			-Dhwmon-temp=enabled $off
+fi
+
+# ---------------------------------------------------------------------------
 # 5b. ADM1600 inventory + association shim (glue so bmcweb sees the sensors)
 # ---------------------------------------------------------------------------
 if want assoc; then
@@ -212,7 +264,7 @@ if [ "$RUN_TARBALL" = 1 ]; then
 	find "$STAGE" -type f \( -name '*.so' -o -name '*.so.*' \) \
 		-exec strip --strip-unneeded {} + 2>/dev/null || true
 	for b in mapperx phosphor-hwmon-readd bmcweb bmc-assoc adm1600-usermgr \
-		mapper phosphor-log-manager; do
+		mapper phosphor-log-manager entity-manager psusensor hwmontempsensor; do
 		strip --strip-unneeded "$(find "$STAGE" -type f -name "$b" | head -1)" 2>/dev/null || true
 	done
 	mkdir -p "$(dirname "$OUT_TARBALL")"

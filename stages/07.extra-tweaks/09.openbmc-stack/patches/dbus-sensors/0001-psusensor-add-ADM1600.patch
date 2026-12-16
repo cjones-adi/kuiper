@@ -1,0 +1,36 @@
+From 5f920642196c93695450552b021f08c2b3db4333 Mon Sep 17 00:00:00 2001
+From: Carlos Jones Jr <carlosjr.jones@analog.com>
+Date: Tue, 15 Dec 2026 15:28:33 +0800
+Subject: [PATCH] psusensor: add ADM1600
+
+Add the Analog Devices ADM1600 programmable thermal design power
+throttler to the supported device list. Its Linux PMBus driver
+(adm1600) creates a hwmon device with the standard vin, iin and pin
+channels, which psusensor maps to Input Voltage, Input Current and
+Input Power.
+
+Tested on a Raspberry Pi 4 (ADI Kuiper, Debian Trixie arm64) with an
+ADM1600 at FW 0.3.3: entity-manager exposes the device, psusensor
+publishes vin/iin/pin, and bmcweb serves them under the board's Redfish
+Chassis.
+
+Signed-off-by: Carlos Jones Jr <carlosjr.jones@analog.com>
+---
+ src/psu/PSUSensorMain.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/psu/PSUSensorMain.cpp b/src/psu/PSUSensorMain.cpp
+index ec6ce52..854a770 100644
+--- a/src/psu/PSUSensorMain.cpp
++++ b/src/psu/PSUSensorMain.cpp
+@@ -70,6 +70,7 @@ static const I2CDeviceTypeMap sensorTypes{
+     {"ADM1275", I2CDeviceType{"adm1275", true}},
+     {"ADM1278", I2CDeviceType{"adm1278", true}},
+     {"ADM1293", I2CDeviceType{"adm1293", true}},
++    {"ADM1600", I2CDeviceType{"adm1600", true}},
+     {"ADS1015", I2CDeviceType{"ads1015", true}},
+     {"ADS7830", I2CDeviceType{"ads7830", true}},
+     {"AHE50DC_FAN", I2CDeviceType{"ahe50dc_fan", true}},
+-- 
+2.43.0
+

@@ -45,6 +45,7 @@ POLICY_BROKEN = f"{SHARE}/openbmc-adm1600-dbus.conf.broken"
 LM75_STAGED = "/usr/share/lm75-fan/bmc-assoc-lm75-demo.conf"
 LM75_LIVE = "/etc/bmc-assoc/lm75-demo.conf"
 MAPPER = "xyz.openbmc_project.ObjectMapper.service"
+STACK_STATE = "/etc/bmc-sensor-stack"   # written by bmc-sensor-stack
 ASSOC = "bmc-assoc.service"
 
 # Accuracy figures claimed in the GTC demo paper (percent).
@@ -170,6 +171,14 @@ def u32_to_float(raw):
         return None
 
 
+def sensor_stack():
+    """hwmon (phosphor-hwmon + bmc-assoc) or em (entity-manager + dbus-sensors)."""
+    try:
+        return open(STACK_STATE).read().strip() or "hwmon"
+    except OSError:
+        return "hwmon"
+
+
 def policy_state():
     try:
         live = open(POLICY_LIVE).read()
@@ -213,14 +222,22 @@ def cmd_preflight(_):
         else:
             print(f"  [info] hwmon '{name}': {d or 'absent'}")
 
-    print("Services")
-    for u in (MAPPER, ASSOC, "bmcweb.socket", "obmc-hwmon-adm1600.service",
-              "adm1600-usermgr.service"):  # owns xyz.openbmc_project.User.Manager
+    stack = sensor_stack()
+    print(f"Services (sensor stack: {stack})")
+    units = [MAPPER, "bmcweb.socket",
+             "adm1600-usermgr.service"]  # owns xyz.openbmc_project.User.Manager
+    if stack == "em":
+        units += ["xyz.openbmc_project.EntityManager.service",
+                  "xyz.openbmc_project.psusensor.service"]
+    else:
+        units += [ASSOC, "obmc-hwmon-adm1600.service"]
+    for u in units:
         st = sh("systemctl", "is-active", u, check=False).stdout.strip()
         check(u, st == "active", st)
-    hw = sh("systemctl", "list-units", "--no-legend", "--state=active",
-            "xyz.openbmc_project.Hwmon@*", check=False).stdout.strip().splitlines()
-    check("phosphor-hwmon instances running", hw, f"{len(hw)} active")
+    if stack != "em":
+        hw = sh("systemctl", "list-units", "--no-legend", "--state=active",
+                "xyz.openbmc_project.Hwmon@*", check=False).stdout.strip().splitlines()
+        check("phosphor-hwmon instances running", hw, f"{len(hw)} active")
 
     print("D-Bus policy")
     st = policy_state()
@@ -298,6 +315,9 @@ def cmd_dbus_status(_):
 
 def cmd_add_lm75(_):
     need_root()
+    if sensor_stack() == "em":
+        die("add-lm75 drops a bmc-assoc .conf, which only applies to the hwmon "
+            "stack; run: sudo bmc-sensor-stack select hwmon")
     if not os.path.exists(LM75_STAGED):
         die(f"{LM75_STAGED} missing (stage 10.lm75-fan not in this image?)")
     if not hwmon_dir("lm75"):

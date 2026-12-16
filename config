@@ -132,6 +132,14 @@ CONFIG_GRM2K=y
 CONFIG_RPI_BOOT_FILES=y
 #
 #
+# [OPENBMC SENSOR STACK]
+# How hwmon devices become OpenBMC sensors (both are installed; one is enabled):
+#   hwmon : phosphor-hwmon + bmc-assoc
+#   em    : entity-manager + dbus-sensors
+# Switch on a running Pi with: sudo bmc-sensor-stack select hwmon|em
+BMC_SENSOR_STACK=hwmon
+#
+#
 #
 # [INTEL AND XILINX BOOT FILES]
 # Contains boot files for Intel and Xilinx.

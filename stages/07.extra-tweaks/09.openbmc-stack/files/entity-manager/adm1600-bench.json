@@ -1,0 +1,23 @@
+{
+    "Exposes": [
+        {
+            "Address": "0x48",
+            "Bus": 1,
+            "Labels": ["vin", "iin", "pin"],
+            "Name": "adm1600",
+            "Type": "ADM1600",
+            "iin_Name": "adm1600_Iin",
+            "pin_Name": "adm1600_Pin",
+            "vin_Name": "adm1600_Vin"
+        }
+    ],
+    "Name": "adm1600",
+    "Probe": "TRUE",
+    "Type": "Board",
+    "xyz.openbmc_project.Inventory.Decorator.Asset": {
+        "Manufacturer": "Analog Devices",
+        "Model": "ADM1600 evaluation board",
+        "PartNumber": "ADM1600",
+        "SerialNumber": "N/A"
+    }
+}

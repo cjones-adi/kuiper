@@ -230,6 +230,7 @@ pointing at the *same* sensors, `systemctl restart bmc-assoc`, confirm the new
 | Login → HTTP 500 | no `User.Manager` | usermgr shim built + installed (Step 5) |
 | Login → 401 | no `/etc/pam.d/webserver` or user not in `redfish` | PAM + `groupadd redfish` + `usermod -aG` (Step 5) |
 | bmcweb "not running" after boot | only `bmcweb.socket` enabled | enable `bmcweb.service` too (Step 6) |
+| Sensors listed, each GET → `InternalError` | two services own the same sensor path (e.g. phosphor-hwmon started by its udev rule alongside psusensor) | one stack only; park `/etc/default/obmc/hwmon/*.conf` (`references/entity-manager-stack.md`) |
 
 **Decisive D-Bus diagnostic:** if `GetManagedObjects` (by well-known name)
 succeeds but `busctl introspect <hwmon-busname> /xyz/openbmc_project/sensors`
@@ -277,6 +278,9 @@ restart ObjectMapper + bmc-assoc + bmcweb.
   `stage06-03-adm1600-kernel.run.sh`, `stage09-openbmc-stack.run.sh`,
   `build-openbmc-arm64.sh`.
 - `references/Kuiper_hwmon_BMC_Integration_Guide.md` — full generic guide.
+- `references/entity-manager-stack.md` — the entity-manager + dbus-sensors
+  alternative: stack selection, the udev double-owner trap, and Debian Trixie
+  build pins/patches (GCC 15 `<flat_map>`, libgpiod v2, liburing2).
 - `references/stage09-runbook.md` — ADM1600-specific stage 09 runbook + deep
   gotcha analysis (D-Bus, login, config.txt, packaging).
 - Live repo: `~/kuiper/stages/06.boot-partition/03.adm1600-kernel/` and

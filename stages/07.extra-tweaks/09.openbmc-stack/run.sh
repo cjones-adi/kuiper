@@ -49,7 +49,8 @@ apt-get update
 apt-get install -y --no-install-recommends \
 	dbus libsystemd0 \
 	libtinyxml2-11 libnghttp2-14 libcap-ng0 libssl3t64 \
-	libaudit1 libpam0g libcap2 libzstd1 zlib1g
+	libaudit1 libpam0g libcap2 libzstd1 zlib1g \
+	liburing2
 EOF
 
 # --- 2. Extract the from-source stack into the rootfs ------------------------
@@ -154,6 +155,33 @@ chroot "${BUILD_DIR}" systemctl enable \
 	adm1600-usermgr.service \
 	bmcweb.service \
 	bmcweb.socket
+
+# --- 5. Alternative sensor stack: entity-manager + dbus-sensors --------------
+# The binaries come from the stack tarball if it was built with the em/dsensors
+# components, or from a separate add-on tarball (build-openbmc-arm64.sh
+# COMPONENTS="... em dsensors" OUT_TARBALL=.../openbmc-em-addon-arm64.tar.zst).
+# From the add-on take only the EM/dbus-sensors files: it also carries
+# rebuilds of shared libs that the main tarball already installed.
+EM_ADDON="/kuiper-volume/openbmc/openbmc-em-addon-arm64.tar.zst"
+if [ -f "${EM_ADDON}" ]; then
+	echo "09.openbmc-stack: installing entity-manager + dbus-sensors from ${EM_ADDON}"
+	zstd -dc "${EM_ADDON}" | tar -C "${BUILD_DIR}" -xf - \
+		./usr/libexec/entity-manager ./usr/libexec/dbus-sensors \
+		./usr/share/entity-manager \
+		./usr/lib/systemd/system/xyz.openbmc_project.EntityManager.service \
+		./usr/lib/systemd/system/xyz.openbmc_project.psusensor.service \
+		./usr/lib/systemd/system/xyz.openbmc_project.hwmontempsensor.service \
+		./usr/share/dbus-1/system-services/xyz.openbmc_project.EntityManager.service
+elif [ ! -x "${BUILD_DIR}/usr/libexec/entity-manager/entity-manager" ]; then
+	echo "WARNING: entity-manager not in the stack tarball and ${EM_ADDON} not found;" 1>&2
+	echo "         BMC_SENSOR_STACK=em will not work on this image." 1>&2
+fi
+# Install only this bench's board description (no upstream configs ship) and
+# the selector. Both stacks are installed; stage 12.bmc-sensor-stack enables
+# exactly one (BMC_SENSOR_STACK=hwmon|em).
+install -Dm644 "${FILES}/entity-manager/adm1600-bench.json" \
+	"${BUILD_DIR}/usr/share/entity-manager/configurations/adm1600-bench.json"
+install -Dm755 "${FILES}/bmc-sensor-stack" "${BUILD_DIR}/usr/bin/bmc-sensor-stack"
 
 echo "09.openbmc-stack: done."
 echo "  After boot (ADM1600 present on I2C): "

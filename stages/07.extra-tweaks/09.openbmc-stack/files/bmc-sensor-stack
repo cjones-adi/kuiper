@@ -1,0 +1,135 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# bmc-sensor-stack - choose how hwmon devices become OpenBMC sensors.
+#
+#   hwmon : phosphor-hwmon (one poller per device, /etc/default/obmc/hwmon/*.conf)
+#           + bmc-assoc (chassis + associations from /etc/bmc-assoc/*.conf)
+#   em    : entity-manager (board JSON in /usr/share/entity-manager/configurations)
+#           + dbus-sensors (psusensor for PMBus parts)
+#
+# Both stacks are installed; exactly one is enabled. Both read the same kernel
+# hwmon sysfs, so the same driver is exercised either way. With the ADM1600
+# config shipped here, both publish Chassis "adm1600" with the same sensor
+# names (adm1600_Vin/Iin/Pin), so Redfish URLs are identical.
+#
+# Usage:
+#   bmc-sensor-stack status
+#   bmc-sensor-stack select hwmon|em [--offline]
+#
+# --offline: only enable/disable units (no start/stop). Used by the image build
+# (stage 12.bmc-sensor-stack) inside the rootfs chroot.
+set -euo pipefail
+
+STATE=/etc/bmc-sensor-stack
+
+HWMON_UNITS=(obmc-hwmon-adm1600.service bmc-assoc.service)
+# Optional per-device phosphor-hwmon instantiators (present only if their
+# stage was built in, e.g. 10.lm75-fan).
+HWMON_OPTIONAL=(obmc-hwmon-lm75.service obmc-hwmon-pwmfan.service)
+EM_UNITS=(xyz.openbmc_project.EntityManager.service xyz.openbmc_project.psusensor.service)
+
+# phosphor-hwmon's own udev rule (70-hwmon.rules -> start_hwmon.sh) starts a
+# poller at boot for every hwmon device that has a non-empty
+# $HWMON_CONF_DIR/<OF path>.conf, independent of the obmc-hwmon-* units. So
+# disabling units is not enough for 'em': the confs are parked (renamed) and
+# restored when switching back to 'hwmon'.
+HWMON_CONF_DIR=/etc/default/obmc/hwmon
+PARK_SUFFIX=.parked-by-bmc-sensor-stack
+
+park_hwmon_confs() {
+	[ -d "$HWMON_CONF_DIR" ] || return 0
+	find "$HWMON_CONF_DIR" -type f -name '*.conf' -exec mv {} {}"$PARK_SUFFIX" \;
+}
+
+unpark_hwmon_confs() {
+	local f
+	[ -d "$HWMON_CONF_DIR" ] || return 0
+	find "$HWMON_CONF_DIR" -type f -name "*.conf$PARK_SUFFIX" -print0 |
+		while IFS= read -r -d '' f; do
+			# The obmc-hwmon-* oneshots may already have regenerated it.
+			if [ -e "${f%"$PARK_SUFFIX"}" ]; then rm -f "$f"
+			else mv "$f" "${f%"$PARK_SUFFIX"}"; fi
+		done
+}
+
+die() { echo "bmc-sensor-stack: $*" >&2; exit 1; }
+
+unit_exists() { [ -n "$(systemctl list-unit-files --no-legend "$1" 2>/dev/null)" ]; }
+
+existing() {
+	local u
+	for u in "$@"; do unit_exists "$u" && echo "$u"; done
+	return 0
+}
+
+current() {
+	if [ -r "$STATE" ]; then cat "$STATE"; else echo hwmon; fi
+}
+
+status() {
+	local mode u
+	mode="$(current)"
+	echo "Selected stack: $mode"
+	for u in $(existing "${HWMON_UNITS[@]}" "${HWMON_OPTIONAL[@]}" "${EM_UNITS[@]}"); do
+		printf '  %-45s %-9s %s\n' "$u" \
+			"$(systemctl is-enabled "$u" 2>/dev/null || true)" \
+			"$(systemctl is-active "$u" 2>/dev/null || true)"
+	done
+	systemctl list-units --no-legend --plain 'xyz.openbmc_project.Hwmon@*' 2>/dev/null |
+		awk '{printf "  %-45s %-9s %s\n", $1, "(instance)", $3}'
+}
+
+select_stack() {
+	local want="$1" offline="$2" off on
+	case "$want" in
+	hwmon)
+		off=$(existing "${EM_UNITS[@]}")
+		on=$(existing "${HWMON_UNITS[@]}" "${HWMON_OPTIONAL[@]}") ;;
+	em)
+		off=$(existing "${HWMON_UNITS[@]}" "${HWMON_OPTIONAL[@]}")
+		on=$(existing "${EM_UNITS[@]}") ;;
+	*) die "unknown stack '$want' (use hwmon or em)" ;;
+	esac
+	[ -n "$on" ] || die "no units for '$want' are installed"
+
+	if [ "$want" = em ]; then park_hwmon_confs; else unpark_hwmon_confs; fi
+
+	if [ "$offline" = 1 ]; then
+		# shellcheck disable=SC2086
+		[ -z "$off" ] || systemctl disable $off
+		# shellcheck disable=SC2086
+		systemctl enable $on
+		echo "$want" > "$STATE"
+	else
+		# shellcheck disable=SC2086
+		[ -z "$off" ] || systemctl disable --now $off
+		# The hwmon pollers are started by obmc-hwmon-* oneshots and by
+		# udev, not enabled directly, so stop them explicitly.
+		if [ "$want" = em ]; then
+			systemctl stop 'xyz.openbmc_project.Hwmon@*' 2>/dev/null || true
+		fi
+		# shellcheck disable=SC2086
+		systemctl enable $on
+		# Record the selection before starting anything, so a daemon that
+		# fails to start doesn't leave the state file out of sync with
+		# what is enabled.
+		echo "$want" > "$STATE"
+		# Restart (not just start): an active oneshot with RemainAfterExit
+		# would otherwise not re-run and re-create its poller.
+		# shellcheck disable=SC2086
+		systemctl restart $on ||
+			echo "bmc-sensor-stack: WARNING: some units failed to start; see 'bmc-sensor-stack status' and journalctl" >&2
+	fi
+	echo "Selected sensor stack: $want"
+}
+
+[ $# -ge 1 ] || die "usage: bmc-sensor-stack status | select hwmon|em [--offline]"
+case "$1" in
+status) status ;;
+select)
+	[ $# -ge 2 ] || die "usage: bmc-sensor-stack select hwmon|em [--offline]"
+	[ "$(id -u)" = 0 ] || die "run as root (sudo)"
+	select_stack "$2" "$([ "${3:-}" = --offline ] && echo 1 || echo 0)" ;;
+*) die "unknown command '$1'" ;;
+esac

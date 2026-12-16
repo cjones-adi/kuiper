@@ -77,6 +77,8 @@ export ADI_EVAL_BOARD=${ADI_EVAL_BOARD:-""}
 export CARRIER=${CARRIER:-""}
 export EXTRA_SCRIPT=${EXTRA_SCRIPT:-""}
 export INSTALL_RPI_PACKAGES=${INSTALL_RPI_PACKAGES:-n}
+export CONFIG_OPENBMC=${CONFIG_OPENBMC:-n}
+export CONFIG_OPENBMC_SENSOR_STACK=${CONFIG_OPENBMC_SENSOR_STACK:-hwmon}
 
 # Check if architecture is supported
 if [[ ! ${TARGET_ARCHITECTURE} = armhf && ! ${TARGET_ARCHITECTURE} = arm64 ]]; then

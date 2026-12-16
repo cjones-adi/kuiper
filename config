@@ -162,6 +162,22 @@ INSTALL_RPI_PACKAGES=n
 #
 #
 #
+# [OPENBMC]*
+# OpenBMC: the upstream OpenBMC D-Bus -> Redfish stack (bmcweb, phosphor-objmgr,
+# phosphor-hwmon, entity-manager, dbus-sensors and the webui-vue web UI), so
+# Linux hwmon devices are exposed over Redfish and the OpenBMC web UI.
+# Only for arm64. The stack is prebuilt into kuiper-volume/openbmc; see
+# stages/07.extra-tweaks/04.openbmc/README.md.
+# Github: https://github.com/openbmc
+CONFIG_OPENBMC=n
+#
+# Sensor stack enabled at boot (both are installed):
+#   hwmon : phosphor-hwmon + bmc-assoc
+#   em    : entity-manager + dbus-sensors
+CONFIG_OPENBMC_SENSOR_STACK=hwmon
+#
+#
+#
 # [EXTRA SCRIPT]
 # Customize you Kuiper image by running an extra bash script.
 # The 'EXTRA_SCRIPT' variable should have the path to the script you want to run.

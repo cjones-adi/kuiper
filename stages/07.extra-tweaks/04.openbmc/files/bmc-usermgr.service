@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Copyright (c) 2026 Analog Devices, Inc.
+[Unit]
+Description=Minimal User.Manager provider for bmcweb login (role lookup only)
+# Only the system bus is needed; bmcweb calls GetUserInfo on this name at login.
+Requires=dbus.service
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=xyz.openbmc_project.User.Manager
+ExecStart=/usr/bin/bmc-usermgr
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

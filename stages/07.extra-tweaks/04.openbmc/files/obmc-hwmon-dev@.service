@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Copyright (c) 2026 Analog Devices, Inc.
+#
+# Start phosphor-hwmon for the hwmon device named %i, using the config
+# /usr/share/obmc-hwmon/%i.conf. Enable one instance per device:
+#   systemctl enable obmc-hwmon-dev@<hwmon-name>.service
+[Unit]
+Description=Configure and start phosphor-hwmon for hwmon device %i
+After=xyz.openbmc_project.ObjectMapper.service
+Wants=xyz.openbmc_project.ObjectMapper.service
+ConditionPathExists=/usr/share/obmc-hwmon/%i.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Only when the phosphor-hwmon stack is selected (see bmc-sensor-stack)
+ExecCondition=/bin/sh -c '[ "$(cat /etc/bmc-sensor-stack 2>/dev/null || echo hwmon)" = hwmon ]'
+# The hwmon device may appear shortly after boot
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do grep -qx "%i" /sys/class/hwmon/hwmon*/name 2>/dev/null && exit 0; sleep 1; done; exit 0'
+ExecStart=/usr/bin/obmc-hwmon-dev-setup.sh %i /usr/share/obmc-hwmon/%i.conf
+
+[Install]
+WantedBy=multi-user.target

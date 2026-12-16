@@ -135,12 +135,15 @@ Stage 07: Extra Tweaks
 - Installs Raspberry Pi specific packages (if configured)
 - Installs Raspberry Pi WiFi firmware (if Raspberry Pi boot files are 
   configured)
+- Installs the OpenBMC D-Bus to Redfish stack (if configured, arm64 only)
 
 **Related config options**:
 
 - ``EXTRA_SCRIPT`` - Path to custom script
 - ``INSTALL_RPI_PACKAGES`` - Install Raspberry Pi specific packages
 - ``CONFIG_RPI_BOOT_FILES`` - Install Raspberry Pi WiFi firmware
+- ``CONFIG_OPENBMC``, ``CONFIG_OPENBMC_SENSOR_STACK`` - Install the OpenBMC
+  stack and choose its sensor stack
 
 ----
 

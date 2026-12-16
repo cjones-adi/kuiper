@@ -1,0 +1,12 @@
+dbus
+libsystemd0
+libtinyxml2-11
+libnghttp2-14
+libcap-ng0
+libssl3t64
+libaudit1
+libpam0g
+libcap2
+libzstd1
+zlib1g
+liburing2

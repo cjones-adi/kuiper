@@ -1,0 +1,34 @@
+From 370a0b61907ad8fb6d51d78d7737201aa56638ba Mon Sep 17 00:00:00 2001
+From: Carlos Jones Jr <carlosjr.jones@analog.com>
+Date: Tue, 15 Dec 2026 19:11:51 +0800
+Subject: [PATCH] meson: build gpiointerface only when a sensor links it
+
+GPIOInterface.cpp uses the libgpiod v1 C++ API (gpiod::line,
+gpiod::find_line). Debian Trixie ships libgpiod v2, whose C++ API
+differs, so the library fails to compile there even when every sensor
+that uses it (adc, intrusion, leakdetector, fan) is disabled.
+
+Mark the static library build_by_default: false so it is compiled
+only when an enabled sensor links it. No behaviour change on builds
+that enable those sensors.
+
+Local build fix for the Kuiper (Debian Trixie) image.
+---
+ src/meson.build | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/meson.build b/src/meson.build
+index 8df4d6f..7dc29df 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -67,6 +67,7 @@ gpiointerface_a = static_library(
+     'gpiointerface_a',
+     'GPIOInterface.cpp',
+     dependencies: [default_deps, gpiodcxx],
++    build_by_default: false,
+ )
+ 
+ gpiointerface_dep = declare_dependency(
+-- 
+2.43.0
+

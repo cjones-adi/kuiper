@@ -286,6 +286,34 @@ files:
 
 ----
 
+OpenBMC
+-------
+
+Installs the upstream `OpenBMC <https://github.com/openbmc>`_ D-Bus to Redfish
+stack, so Linux hwmon devices (voltage, current, power, temperature, fan) are
+exposed over the Redfish REST API and the OpenBMC web UI. Only available for
+``arm64``. The stack is built beforehand into ``kuiper-volume/openbmc``; see
+``stages/07.extra-tweaks/04.openbmc/README.md``.
+
+.. list-table::
+   :header-rows: 1
+   :class: bold-header
+
+   * - Option
+     - Default
+     - Description
+   * - ``CONFIG_OPENBMC``
+     - ``n``
+     - Install the OpenBMC stack (``y``/``n``): bmcweb, phosphor-objmgr,
+       phosphor-hwmon, entity-manager, dbus-sensors and the webui-vue web UI
+   * - ``CONFIG_OPENBMC_SENSOR_STACK``
+     - ``hwmon``
+     - Sensor stack enabled at boot: ``hwmon`` (phosphor-hwmon + bmc-assoc) or
+       ``em`` (entity-manager + dbus-sensors). Both are installed; switch on a
+       running system with ``sudo bmc-sensor-stack select hwmon|em``
+
+----
+
 Customization
 -------------
 
